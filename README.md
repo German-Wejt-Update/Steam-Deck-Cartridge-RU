@@ -14,7 +14,14 @@
 > **Это сборка Cartridge для магазина [Decky Loader Россия](https://deckyloader.ru).** Она отличается от обычной только одним: обложки SteamGridDB загружаются через зеркала deckyloader.ru (с разрешения магазина), а если зеркало не отвечает — с официального SteamGridDB. Ваш ключ SteamGridDB на зеркало не отправляется никогда. Всё остальное — тот же плагин.
 > **Если вы не в России**, эта сборка вам не нужна — ставьте обычную версию из основного репозитория: **[German-Wejt-Update/Steam-Deck-Cartridge](https://github.com/German-Wejt-Update/Steam-Deck-Cartridge)**.
 
-https://github.com/user-attachments/assets/006b7781-438f-42df-a9e6-a5409aea8e56
+https://github.com/user-attachments/assets/78976e35-ebb2-4fe9-94f7-2d81d781aefa
+
+<details>
+<summary><b>Что нового в обновлении — видео на 2 минуты</b></summary>
+
+https://github.com/user-attachments/assets/a4d5ccf1-7e60-4cc5-9096-236a31a39139
+
+</details>
 
 **Cartridge** — плагин для Decky Loader, который превращает microSD-карты и USB-накопители в настоящие игровые картриджи для сторонних (non-Steam) игр. Вставил карту — её игры появились в библиотеке. Вынул — исчезли. Прямо в игровом режиме, без лишних шагов.
 
