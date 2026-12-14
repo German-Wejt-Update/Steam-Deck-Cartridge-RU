@@ -253,7 +253,7 @@ Cartridge открывается из меню быстрого доступа: 
 - **«Сделать файловую систему»** на накопителе — создаёт `Proton/PC/Games`, `Proton/PC/Covers` и отмеченные папки `Emulation/roms/<система>`. Только папки, ничего не форматируется.
 - **«Распаковать»** на установщике или архиве игры для ПК — ставит игру в одноразовой песочнице Proton (Steam не участвует, в библиотеку ничего не добавляется) и кладёт готовую папку в `Proton/PC/Games/<Игра>/` с наведённым порядком: один запускающий `.exe` в корне, деинсталляторы и установщики библиотек вынесены в `Загрузки/PC/<Игра>/`.
 - Проверено на установщиках Inno Setup; поддерживаются установщики GOG (тихая установка), NSIS, MSI и архивы zip / 7z / rar.
-- Установка: положите `cartridge_unpacker.sh` в `/home/deck/.local/bin` и дважды нажмите на него. Скачать: [tools/cartridge_unpacker](https://github.com/German-Wejt-Update/Steam-Deck-Cartridge/tree/main/tools/cartridge_unpacker) в основном репозитории.
+- Установка: положите `cartridge_unpacker.sh` в `/home/deck/.local/bin` и дважды нажмите на него. Скачать: [tools/cartridge_unpacker](tools/cartridge_unpacker).
 
 ### Полезно знать
 > [!TIP]
