@@ -14,12 +14,12 @@
 > **Это сборка Cartridge для магазина [Decky Loader Россия](https://deckyloader.ru).** Она отличается от обычной только одним: обложки SteamGridDB загружаются через зеркала deckyloader.ru (с разрешения магазина), а если зеркало не отвечает — с официального SteamGridDB. Ваш ключ SteamGridDB на зеркало не отправляется никогда. Всё остальное — тот же плагин.
 > **Если вы не в России**, эта сборка вам не нужна — ставьте обычную версию из основного репозитория: **[German-Wejt-Update/Steam-Deck-Cartridge](https://github.com/German-Wejt-Update/Steam-Deck-Cartridge)**.
 
-https://github.com/user-attachments/assets/78976e35-ebb2-4fe9-94f7-2d81d781aefa
+https://github.com/user-attachments/assets/bba98afc-13c2-47f5-b891-dce2d31a0a92
 
 <details>
 <summary><b>Что нового в обновлении — видео на 2 минуты</b></summary>
 
-https://github.com/user-attachments/assets/a4d5ccf1-7e60-4cc5-9096-236a31a39139
+https://github.com/user-attachments/assets/6b2872a7-1366-40bb-a60d-e6e8a05c8412
 
 </details>
 
