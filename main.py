@@ -87,6 +87,12 @@ class Plugin:
             _log("info", "same game on another drive: %d linked (one shortcut per game)", rep["linked_same_game"])
         for p in rep.get("purged", []):                          # этап 11: запись «файл ни разу не видели» убрана
             _log("info", "db purge (file never seen, tile untouched): %s | %s | %s", p["name"], p["label"], p["rel"])
+        if rep.get("gone"):                                      # 0.3.26 (§7): игр больше нет на накопителе
+            _log("info", "gone from drive: %d games (db + cartridge); tiles queued: %d",
+                 len(rep["gone"]), len(rep.get("tiles_remove") or []))
+        if rep.get("gone_ask"):
+            _log("info", "gone ask: %s", " ".join("%s:%s=%d" % (a["uuid"][:8], a["folder"], a["n"])
+                                                  for a in rep["gone_ask"]))
         if rep.get("removed_now"):
             _log("info", "shortcuts removed by user: %d (will not be re-added)", rep["removed_now"])
         if rep.get("skipped_same_path"):
@@ -249,6 +255,8 @@ class Plugin:
         if key == "observe" and not (isinstance(r, dict) and "error" in r):
             self._mode_changed(was, self.backend.settings.data["observe"], "setting")
             self._publish()                                      # сразу пересчитать, что отдавать фронтенду
+        elif key == "shelf_refresh":
+            self._publish()
         return r
 
     async def restore_all(self):
@@ -376,6 +384,70 @@ class Plugin:
     async def mark_created(self, appid, account=None):
         return await self._safe(self.backend.mark_created, int(appid), account)
 
+    async def gone_answer(self, uuid, folder, remove):
+        """0.3.26: окно «С накопителя пропали все игры (N)» — «Нет» / «Убрать»."""
+        r = await self._safe(self.backend.gone_answer, uuid, folder, bool(remove))
+        _log("info", "gone answer: %s %s -> %s", str(uuid)[:8], "remove" if remove else "no", r)
+        w = getattr(self, "wake", None)
+        if w is not None:
+            w.notify_resync()
+        return r
+
+    # 0.4.0 вкладка «Обложки»
+    async def covers_list(self, uuid):
+        return await self._safe(self.backend.covers_list, uuid)
+
+    async def cover_card(self, uuid, rel):
+        return await self._safe(self.backend.cover_card, uuid, rel)
+
+    async def cover_set(self, uuid, rel, kind, path, force=False):
+        r = await self._safe(self.backend.cover_set, uuid, rel, kind, path, bool(force))
+        short = {k: v for k, v in r.items() if k not in ("b64",)} if isinstance(r, dict) else r
+        _log("info", "cover set %s: %s", kind, short)                      # без пути и имени игры
+        return r
+
+    async def cover_remove(self, uuid, rel, kind):
+        r = await self._safe(self.backend.cover_remove, uuid, rel, kind)
+        _log("info", "cover remove %s: %s", kind, r)
+        return r
+
+    async def cover_info(self):
+        return await self._safe(self.backend.cover_info)
+
+    async def art_applied(self, items):
+        return await self._safe(self.backend.art_applied, list(items or []))
+
+    async def drives_list(self):
+        return await self._safe(self.backend.drives_list)
+
+    async def drive_reset(self, uuid):
+        """0.4.0 «Забыть и добавить заново» — только вставленный."""
+        r = await self._safe(self.backend.drive_reset, uuid)
+        _log("info", "drive reset: %s -> %s", str(uuid)[:8], r)
+        w = getattr(self, "wake", None)
+        if w is not None:
+            w.notify_resync()
+        return r
+
+    async def drive_forget(self, uuid):
+        """0.4.0 «Забыть накопитель» — только невставленный."""
+        r = await self._safe(self.backend.drive_forget, uuid)
+        _log("info", "drive forget: %s -> %s", str(uuid)[:8], r)
+        w = getattr(self, "wake", None)
+        if w is not None:
+            w.notify_resync()
+        return r
+
+    async def gone_tiles_done(self, account, removed, failed):
+        """0.3.26: фронтенд убрал плитки игр, которых нет на накопителе (функцией Steam)."""
+        _log("info", "gone tiles: removed=%d failed=%d", len(removed or []), len(failed or []))
+        return await self._safe(self.backend.gone_tiles_done, account, removed)
+
+    async def shelf_refreshed(self, how, why):
+        """0.3.26: полка на главной обновлена после смены набора игр — одна строка в журнал."""
+        _log("info", "shelf refresh: %s (%s)", str(how)[:24], str(why)[:24])
+        return True
+
     async def record_merged(self, removed, failed):
         """Сборка 1, план №2: фронтенд убрал лишние копии ярлыков (созданные плагином) — только журнал."""
         _log("info", "merge: removed=%d failed=%d (plugin-made duplicates, not 'removed by user')",
@@ -407,6 +479,12 @@ class Plugin:
     async def new_games(self, uuid):
         return await self._safe(self.backend.new_games, uuid)
 
+    async def kept_shown(self, appids):
+        """0.4.0: пользователь сам показал в Steam игру из «Оставить скрытыми» → отметка снимается."""
+        r = await self._safe(self.backend.kept_shown, list(appids or []))
+        _log("info", "kept shown by user: %s", r)
+        return r
+
     async def repair_keep(self, appids):
         """0.3.24 окно «Скрытые игры»: «Оставить скрытыми» / снятые галочки."""
         r = await self._safe(self.backend.repair_keep, list(appids))
@@ -419,6 +497,12 @@ class Plugin:
 
     async def decline(self, uuid, rels):
         return await self._safe(self.backend.decline, uuid, list(rels))
+
+    async def forgot_done(self, uuid, unpicked=None):
+        # 0.4.0 (CORE_LOGIC §7): окно забытого накопителя закончило — дальше как обычно (и семейный режим)
+        r = await self._safe(self.backend.forgot_done, uuid, list(unpicked or [])[:5000])
+        await asyncio.to_thread(self._publish_offers)
+        return r
 
     async def snooze(self, uuid, rels=None):
         r = await self._safe(self.backend.snooze, uuid, list(rels or [])[:5000])

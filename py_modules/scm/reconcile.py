@@ -317,6 +317,7 @@ def primary_check(env: Env = None, save: bool = True) -> dict:
         gone = meta.pop("gone_at", None)
         if not meta.get("mounted_since") or (gone is not None and now - gone > REINSERT_GAP):
             meta["mounted_since"] = now
+            meta.pop("gone_no", None)                 # 0.3.26: «Нет» в окне «пропали все игры» — до новой вставки
         meta.update(label=c["label"], last_mount=c["mount"], last_seen=now)
         for k in ("serial", "bus"):
             if c.get(k):
@@ -352,6 +353,11 @@ def primary_check(env: Env = None, save: bool = True) -> dict:
                                "name": games_here[rel].get("name", "")})
                 del games_here[rel]
 
+    # 0.3.26 (§7, решение владельца 13.12.2026): игры нет на вставленном и прочитанном без ошибок накопителе —
+    # её нет: запись в базе и на картридже убирается, свои плитки — в очередь на удаление (gone.py).
+    from . import gone as gone_mod
+    gone_rep = gone_mod.tidy(env, db, cards, now) if save else {"removed": [], "ask": [], "tiles": 0}
+
     unresolved, skipped_same_path, errors, removed_now = 0, 0, [], 0
     current_items = []
     orphan_cand = set()                               # этап 3, вариант (б): ярлык текущего аккаунта ведёт на
@@ -370,6 +376,7 @@ def primary_check(env: Env = None, save: bool = True) -> dict:
             current_items = items
         groups = {}                                   # (uuid, rel) → [(appid, name)] в порядке vdf
         skip_ids = db_mod.merging(db, a)              # сборка 1: копии, которые плагин убирает при слиянии
+        skip_ids = set(skip_ids) | gone_mod.ignored(db, a)   # 0.4.0: «Забыть и добавить заново» — снимаемые плитки
         for sc in items:
             if not sc["rom"] or sc["appid"] in skip_ids:
                 continue
@@ -411,12 +418,14 @@ def primary_check(env: Env = None, save: bool = True) -> dict:
             name = next((n for i, n in scs if i == primary), scs[0][1])
             if primary in ids:
                 db_mod.set_appid(db, uuid, rel, a, primary, name, seen=True)
+                db_mod.pc_tile_name(db, uuid, rel, name, a == current)   # 0.3.26 (§5): имя ПК-игры, только чтение Steam
             dups = sorted({i for i in ids if i != primary})
             if dups:
                 db_mod.entry(db, uuid, rel, a)["dups"] = dups
         # 0.3.0: ярлык был в vdf и пропал → пользователь удалил его сам. Пустой vdf — не повод (Steam мог писать файл).
         if items:
             removed_now += db_mod.mark_removed(db, a, {sc["appid"] for sc in items})
+            gone_mod.prune(db, a, {sc["appid"] for sc in items})   # 0.4.0: уже убранные плитки — из очереди
         if os.path.isfile(path):
             db_mod.drop_merging(db, a, {sc["appid"] for sc in items})
 
@@ -462,4 +471,6 @@ def primary_check(env: Env = None, save: bool = True) -> dict:
             "created_current": sorted(db_mod.created(db, current)) if current else [],   # 0.3.24: окно «Скрытые игры»
             "unresolved_shortcuts": unresolved, "skipped_same_path": skipped_same_path, "errors": errors,
             "removed_now": removed_now, "path_fixes": fixes, "linked_same_game": linked, "merge": merge,
-            "orphans": orphans, "purged": purged}
+            "orphans": orphans, "purged": purged,
+            "gone": gone_rep["removed"], "gone_ask": gone_rep["ask"],
+            "tiles_remove": gone_mod.due(db, current, cards) if current else []}

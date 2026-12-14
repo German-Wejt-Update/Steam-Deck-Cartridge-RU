@@ -2,9 +2,12 @@
 import { addEventListener, callable, definePlugin, removeEventListener, routerHook, toaster } from "@decky/api";
 import { ButtonItem, Focusable, Navigation, PanelSection, PanelSectionRow, staticClasses, ToggleField } from "@decky/ui";
 import { useEffect, useRef, useState } from "react";
-import { artTodo, Card, cardArt, cardsInfo, claimAdd, markCreated, forgetRemoved, getLog, getSettings, isErr, isMoving, isWriting, newGames, recordArt, recordWindow, registerShortcut, releaseClaim, selected, sgdbArt, setSetting, Settings, SlotPending, slotsPending } from "./backend";
+import { artApplied, artTodo, Card, cardArt, cardsInfo, claimAdd, markCreated, forgetRemoved, getLog, getSettings, isErr, isMoving, isWriting, newGames, recordArt, recordWindow, registerShortcut, releaseClaim, selected, sgdbArt, setSetting, Settings, SlotPending, slotsPending } from "./backend";
 import { applyArtTodo, applyArtwork, ArtDeps, autoAddBatch, LibraryDeps, serialize } from "./library";
-import { Drive as DriveInfo, newMemory, Offer, plan, planRepair } from "./offers";
+import { artSink, noteArt } from "./artsrc";
+import { Drive as DriveInfo, newMemory, Offer, plan, planGone, planRepair } from "./offers";
+import Gone, { GoneAsk, goneBox, goneKey } from "./screens/Gone";
+import { shelfChanged, shelfTick } from "./shelf";
 import { changed, langMenuOpened, takeLangRefocus } from "./panel";
 import { SgdbKey } from "./sgdbkey";
 import Key from "./screens/Key";
@@ -12,7 +15,7 @@ import Help from "./screens/Help";
 import { pendingText, pulledToast, showEmpty } from "./slots";
 import { setLanguage, t } from "./i18n";
 import Make from "./screens/Make";
-import Manager from "./screens/Manager";
+import ManagerTabs from "./screens/ManagerTabs";   // 0.4.0: «Менеджер игр» — три вкладки (Manager.tsx без изменений)
 import Language, { langLabel } from "./screens/Language";
 import Migrate from "./screens/Migrate";
 import Prompt from "./screens/Prompt";
@@ -26,7 +29,7 @@ import { servicesReady, sideMenuOpen } from "./steam";
 import { holdReason, loginSettled, opened, setWindowLog, showing } from "./answer";
 import { addShortcut, applyDesired, applyDesiredRecorded, ART_TYPE, appName, currentAccount, holdRunning, inGame, isHidden, markPathTried, onResume, PathFix, PathTry, pendingPathFixes, personaName, ready, removeShortcut, runningAppId, setArtwork, tileLoaded, updateShortcutPath } from "./steam";
 
-const VERSION = "0.3.25-ru";      // = package.json (проверяет tests/ui.test.mjs)
+const VERSION = "0.4.0-ru";      // = package.json (проверяет tests/ui.test.mjs)
 const ROUTE_MAKE = "/cartridge/make";
 const ROUTE_MANAGER = "/cartridge/manager";   // 0.3.24 «Менеджер игр»
 const ROUTE_LANG = "/cartridge/language";     // 0.3.24 выбор языка — своя страница (выпадающий список Steam ломал прокрутку)
@@ -40,6 +43,7 @@ const ROUTE_HELP = "/cartridge/help";      // 0.3.16: «Помощь» → «С�
 const ROUTE_DRIVE = "/cartridge/drive";    // 0.3.18: «Внешний накопитель» — согласие перед первым использованием
 const ROUTE_DRIVE_PREVIEW = "/cartridge/drive-preview";
 const ROUTE_REPAIR = "/cartridge/repair";
+const ROUTE_GONE = "/cartridge/gone";       // 0.3.26: «С накопителя пропали все игры»
 const ROUTE_PROGRESS_PREVIEW = "/cartridge/progress-preview";   // 0.3.24: окно хода для снимка (только e2e)  // 0.3.24: окно «Скрытые игры»   // 0.3.19: то же окно для снимка, без накопителя (только e2e)
 
 interface State {
@@ -53,6 +57,10 @@ interface State {
   offers?: Offer[];              // 0.3.0: «Найдены новые игры» по вставленным картам
   drives?: DriveInfo[];          // 0.3.18: внешние накопители без согласия → окно-предупреждение
   repair?: RepairGroup[];        // 0.3.24: окно «Скрытые игры» (разовая починка причины Б)
+  tiles_remove?: number[];       // 0.3.26 (§7): плитки игр, которых больше нет на накопителе, — убрать
+  gone_ask?: GoneAsk[];          // 0.3.26: пропали все игры папки — спросить
+  shelf_refresh?: boolean;       // 0.3.26: «Обновлять полку после смены карты»
+  kept?: number[];               // 0.4.0: «Оставить скрытыми» текущего аккаунта
 }
 
 const getState = callable<[], State | null>("get_state");
@@ -64,6 +72,18 @@ const systemResumed = callable<[], boolean>("system_resumed");
 const recordAutoAdded = callable<[number, number, number, number, number, number, number], boolean>("record_auto_added");
 const resync = callable<[string], boolean>("resync");
 const recordMerged = callable<[number[], number[]], boolean>("record_merged");
+const goneTilesDone = callable<[string, number[], number[]], boolean>("gone_tiles_done");
+const shelfRefreshed = callable<[string, string], boolean>("shelf_refreshed");
+const keptShown = callable<[number[]], number>("kept_shown");
+// 0.4.0: игра из «Оставить скрытыми» видна в Steam — пользователь сам показал её («Скрыто» → «Показать»): снять отметку.
+// Только чтение BIsHidden; раз за сессию на AppID.
+const keptSent = new Set<number>();
+async function keptPass(s: State) {
+  const ids = (s.kept ?? []).filter((a) => !keptSent.has(a) && isHidden(a) === false);
+  if (!ids.length) return;
+  ids.forEach((a) => keptSent.add(a));
+  await keptShown(ids);
+}
 
 let applying = false;
 const pulledShown = new Set<number>();               // 0.3.6: «вынут во время игры» уже показано
@@ -89,7 +109,8 @@ const AUTO_MAX = 50;                                 // не больше сто
 const libDeps: LibraryDeps = { addShortcut, register: registerShortcut, forgetRemoved, account: currentAccount,
                                      claim: claimAdd, release: releaseClaim, removeShortcut,
                                      created: (id: number) => markCreated(id, currentAccount()) };
-const artDeps: ArtDeps = { kinds: ART_TYPE, cardArt, sgdbArt, setArtwork };
+const artDeps: ArtDeps = { kinds: ART_TYPE, cardArt, sgdbArt, setArtwork, onApplied: (m) => noteArt(m) };
+artSink.send = artApplied;                       // 0.4.0: отметки источника обложек — пачкой в базу
 
 // Шаг 7 (семейный режим / «запомнить: да»): добавить новые игры карты без окна. Удалённые вручную и
 // отклонённые бэкенд уже отфильтровал; дубли — ensureShortcut. Обложки — с карты, если включено.
@@ -128,6 +149,14 @@ async function handleOffers(s: State) {
   const rk = rep.length ? repairKey(s.current_account, rep) : "";
   const acts = plan(s.offers, inGame(), s.observe, offerMem, s.drives, hold);
   const ra = planRepair(rk, inGame(), s.observe, offerMem, hold, acts);
+  const asks = s.gone_ask ?? [];
+  const gk = planGone(asks.map(goneKey), inGame(), offerMem, hold, acts, ra?.kind === "repair_open");
+  if (gk) {
+    goneBox.item = asks.find((a) => goneKey(a) === gk) ?? null;
+    opened(gk, offerMem.gone!, "gone");
+    go(ROUTE_GONE, "", false);
+    return;
+  }
   if (ra?.kind === "repair_open") {
     repairBox.groups = rep;
     opened(ra.key, offerMem.repair!, "repair");
@@ -197,6 +226,7 @@ async function onState(s: State | null, via: string) {
     try { await handleOffers(s); } finally { applying = false; }
     return;
   }
+  const shelfOn = s.shelf_refresh !== false;
   applying = true;
   try {
     const todo = acc ? pendingPathFixes(s.path_fixes, pathTries, acc, s.seq ?? 0, tileLoaded) : [];
@@ -212,15 +242,37 @@ async function onState(s: State | null, via: string) {
     const hr = holdRunning(s.desired, runningAppId());
     // 0.3.24, причина Б: запись «скрыто плагином» — до просьбы к Steam (applyDesiredRecorded)
     const sa = s.current_account;
-    await applyDesiredRecorded(hr.desired, async (h, sh) => { if (sa) await recordApplied(sa, h, sh, via); });
+    const ap = await applyDesiredRecorded(hr.desired, async (h, sh) => { if (sa) await recordApplied(sa, h, sh, via); });
+    if (ap.hidden.length || ap.shown.length) shelfChanged("hide " + ap.hidden.length + " show " + ap.shown.length);
     const pulled = pulledToast(hr.held, pulledShown);
     if (pulled !== null) toaster.toast({ title: "Cartridge", duration: 8000, body: t("toast.pulled_in_game", { game: appName(pulled) }) });
     await mergePass(s);
+    await gonePass(s);
+    await keptPass(s);
     await handleOffers(s);
     await artPass();
   } finally {
     applying = false;
   }
+  const sh = shelfTick(shelfOn, inGame());          // 0.3.26: полка — после смены набора игр, не в игре
+  if (sh) shelfRefreshed(sh.how, sh.why).catch(() => undefined);
+}
+
+// 0.3.26 (§7): плитки игр, которых больше нет на накопителе (бэкенд проверил: вставлен, файла нет, AppID ни к одной
+// игре не привязан). Только текущий аккаунт; запущенную не трогаем; каждую — раз за сессию (Steam не убрал — повтор
+// после перезапуска интерфейса).
+const goneTried = new Set<number>();
+async function gonePass(s: State) {
+  const acc = s.current_account;
+  const ids = (s.tiles_remove ?? []).filter((a) => typeof a === "number" && !goneTried.has(a) && a !== runningAppId());
+  if (!acc || !ids.length) return;
+  const ok: number[] = [], bad: number[] = [];
+  for (const a of ids) {
+    goneTried.add(a);
+    try { (await removeShortcut(a)) ? ok.push(a) : bad.push(a); } catch { bad.push(a); }
+  }
+  await goneTilesDone(acc, ok, bad);
+  if (ok.length) shelfChanged("removed " + ok.length);
 }
 
 // Сборка 1, план №2: одна игра — один ярлык. Бэкенд решил, какие копии СОЗДАЛ ПЛАГИН и лишние (игра уже привязана
@@ -243,12 +295,16 @@ async function mergePass(s: State) {
 async function artPass() {
   const items = await artTodo();
   if (isErr(items) || !Array.isArray(items) || !items.length) return;
-  const r = await applyArtTodo(items, ART_TYPE, setArtwork);   // по одной (последовательно)
+  const applied: { appid: number; kind: string; src: string }[] = [];
+  const r = await applyArtTodo(items, ART_TYPE, setArtwork, (it) => applied.push(it));   // по одной (последовательно)
   await recordArt(r.ok, r.failed);
+  if (applied.length) await artApplied(applied);                  // 0.4.0: источник обложки — в базу (§7 «Ручная обложка»)
 }
 
 function go(route: string, uuid = "", fromPanel = true) {   // 0.3.24: false — открыл план сам (не кнопка панели)
-  selected.uuid = uuid;
+  // 0.4.0 (замечание тестера 0.3.26): окно без накопителя («пропали все игры») номер выбранного накопителя не трогает —
+  // иначе «Назад» возвращал на открытый ранее «Менеджер игр» с пустым номером → «card not mounted»
+  if (uuid || fromPanel) selected.uuid = uuid;
   origin.panel = fromPanel;
   Navigation.CloseSideMenus();
   Navigation.Navigate(route);
@@ -360,18 +416,20 @@ function Main() {
             {(c.pc_unclear ?? []).map((n) => <div key={"pc-" + n} className="cart-pending">{t("pc.unclear", { game: n })}</div>)}
             {/* 0.3.8: всегда, пока есть что добавить, — в т.ч. после «Назад» / «Не сейчас» в окне */}
             {c.ask && <Primary><ButtonItem layout="below" onClick={() => go(ROUTE_PROMPT, c.uuid)}>{t("btn.new_games", { n: c.new_count ?? 0 })}</ButtonItem></Primary>}
+            {/* 0.3.26 (владелец 13.12.2026): игры, чью плитку вы удалили сами, — окно само из-за них не открывается;
+                вернуть — этой кнопкой: то же окно, они без галочки с пометкой «удалена вами» */}
+            {(c.removed_count ?? 0) > 0 && <ButtonItem layout="below" onClick={() => go(ROUTE_PROMPT, c.uuid)}>{t("btn.removed_games", { n: c.removed_count ?? 0 })}</ButtonItem>}
             {!c.foreign && <Primary><ButtonItem layout="below" onClick={() => go(ROUTE_MAKE, c.uuid)}>{t("btn.make")}</ButtonItem></Primary>}
             </>)}
           </PanelSectionRow>
         ))}
-        {/* 0.3.24: «Менеджер игр» — после самой нижней «СДЕЛАТЬ КАРТРИДЖ», только при одобренном накопителе */}
-        {cards.some((c) => c.approved !== false) && (
-          <PanelSectionRow>
-            <ButtonItem layout="below" onClick={() => go(ROUTE_MANAGER, cards.find((c) => c.approved !== false)!.uuid)}>
-              {t("btn.manager")}
-            </ButtonItem>
-          </PanelSectionRow>
-        )}
+        {/* 0.3.24: «Менеджер игр» — после самой нижней «СДЕЛАТЬ КАРТРИДЖ». 0.4.0 (тестер, п. 7в): ВСЕГДА — без накопителя
+            «Менеджмент игр» и «Обложки» пишут «Вставьте накопитель», «Накопители» работают полностью */}
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={() => go(ROUTE_MANAGER, cards.find((c) => c.approved !== false)?.uuid ?? "")}>
+            {t("btn.manager")}
+          </ButtonItem>
+        </PanelSectionRow>
         {pending.map((p) => (
           <PanelSectionRow key={p.dev}>
             <div className={`cart-pending ${p.state}`}>
@@ -444,6 +502,10 @@ function Main() {
                          onChange={(v: boolean) => set("art_card", v)} />
           </PanelSectionRow>
           <PanelSectionRow>
+            <ToggleField label={t("settings.shelf_refresh")} description={t("settings.shelf_refresh_hint")}
+                         checked={st.shelf_refresh !== false} onChange={(v: boolean) => set("shelf_refresh", v)} />
+          </PanelSectionRow>
+          <PanelSectionRow>
             <ToggleField label={t("settings.sgdb")} description={t("settings.sgdb_hint")} checked={st.sgdb}
                          onChange={(v: boolean) => set("sgdb", v)} />
           </PanelSectionRow>
@@ -475,10 +537,11 @@ const LanguageRoute = () => <Language current={lastSettings?.language ?? "steam"
 export default definePlugin(() => {
   getSettings().then((s) => setLanguage(s?.language ?? "steam")).catch(() => setLanguage("steam"));
   routerHook.addRoute(ROUTE_MAKE, Make);
-  routerHook.addRoute(ROUTE_MANAGER, Manager);
+  routerHook.addRoute(ROUTE_MANAGER, ManagerTabs);
   routerHook.addRoute(ROUTE_LANG, LanguageRoute);
   routerHook.addRoute(ROUTE_PROMPT, Prompt);
   routerHook.addRoute(ROUTE_REPAIR, Repair);
+  routerHook.addRoute(ROUTE_GONE, Gone);
   routerHook.addRoute(ROUTE_PROGRESS_PREVIEW, ProgressPreview);
   routerHook.addRoute(ROUTE_MIGRATE, Migrate);
   routerHook.addRoute(ROUTE_EMU, Emulators);
@@ -504,6 +567,7 @@ export default definePlugin(() => {
       routerHook.removeRoute(ROUTE_MANAGER);
       routerHook.removeRoute(ROUTE_PROMPT);
       routerHook.removeRoute(ROUTE_REPAIR);
+      routerHook.removeRoute(ROUTE_GONE);
       routerHook.removeRoute(ROUTE_PROGRESS_PREVIEW);
       routerHook.removeRoute(ROUTE_MIGRATE);
       routerHook.removeRoute(ROUTE_EMU);

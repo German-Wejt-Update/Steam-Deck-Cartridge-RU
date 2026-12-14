@@ -8,9 +8,10 @@
 // «Ваш USB-накопитель»; «с карты» / «с накопителя»; про обложки — с карты, если они там есть (и включено), иначе
 // SteamGridDB (если включено), иначе ни слова. Фокус по умолчанию — «Все / ничего»; кнопки закреплены внизу.
 import { DialogButton, Focusable, Navigation, ToggleField } from "@decky/ui";
+import { noteArt } from "../artsrc";
 import { addEventListener, removeEventListener } from "@decky/api";
 import { useEffect, useRef, useState } from "react";
-import { cardArt, claimAdd, markCreated, sgdbArt, ForeignGame, forgetRemoved, getSettings, isErr, newGames, registerShortcut, releaseClaim, remember, selected, snooze } from "../backend";
+import { cardArt, claimAdd, forgotDone, markCreated, sgdbArt, ForeignGame, forgetRemoved, getSettings, isErr, newGames, registerShortcut, releaseClaim, remember, selected, snooze } from "../backend";
 import { promptKeys, PromptKeys } from "../drive";
 import { t } from "../i18n";
 import { applyArtwork, ArtDeps, ensureShortcut, LibraryDeps } from "../library";
@@ -20,7 +21,7 @@ import { addShortcut, ART_TYPE, currentAccount, removeShortcut, setArtwork } fro
 const deps: LibraryDeps = { addShortcut, register: registerShortcut, forgetRemoved, account: currentAccount,
                             claim: claimAdd, release: releaseClaim, removeShortcut,
                             created: (id: number) => markCreated(id, currentAccount()) };
-const artDeps: ArtDeps = { kinds: ART_TYPE, cardArt, sgdbArt, setArtwork };
+const artDeps: ArtDeps = { kinds: ART_TYPE, cardArt, sgdbArt, setArtwork, onApplied: (m) => noteArt(m) };
 import { BigCart, BigUsb, C, Label, Note, Screen } from "../ui";
 import { answer } from "../answer";
 // 0.3.18: фокус по умолчанию — «Все / ничего» (случайное A только переключит галочку). Свойство узла навигации Steam.
@@ -38,6 +39,10 @@ export default function Prompt() {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{ i: number; n: number } | null>(null);
   const busyRef = useRef(false);
+  // 0.3.26 (владелец 13.12.2026): после выбора пользователя — только итог и одна кнопка «Готово» (фокус на ней);
+  // список и «Добавить» / «Не сейчас» уходят. «Готово» и B закрывают окно. Список больше не перечитывается.
+  const [done, setDone] = useState(false);
+  const doneRef = useRef(false);
 
   // 0.3.19: initial — всё отмечено; none — после «Добавить» ничего не отмечено; keep — список обновился сам
   // (сверка бэкенда: игра добавлена / накопитель вынут) — отметки остаются только у тех, что ещё в списке.
@@ -55,7 +60,7 @@ export default function Prompt() {
   useEffect(() => {
     load("initial");
     // 0.3.19: окно показывает правду — после каждой сверки бэкенда список перечитывается (не во время добавления)
-    const l = addEventListener<[unknown]>("cartridge_state", () => { if (!busyRef.current) load("keep"); });
+    const l = addEventListener<[unknown]>("cartridge_state", () => { if (!busyRef.current && !doneRef.current) load("keep"); });
     return () => { removeEventListener("cartridge_state", l); };
   }, []);
 
@@ -64,14 +69,16 @@ export default function Prompt() {
     if (on) s.add(rom); else s.delete(rom);
     setPicked(s);
   };
-  const usable = games.filter((g) => !g.needs_emulator && !g.removed);   // «Все» не возвращает удалённые вручную
+  // 0.4.0 (владелец 13.12.2026, замечание тестера): «Все» = все показанные игры, включая «удалена вами» (кроме
+  // ждущих эмулятор). При открытии удалённые по-прежнему без галочки — вернуть их можно только явным выбором.
+  const usable = games.filter((g) => !g.needs_emulator);
   const allOn = usable.length > 0 && usable.every((g) => picked.has(g.rom));
 
   const add = async () => {
     if (busy) return;
     answer();
     // 0.3.20 (решение пользователя): «Наблюдение» — «Добавить» ничего не меняет в Steam, как и всё в этом режиме
-    if ((await getSettings()).observe) { setMsg(t("prompt.observe_nothing")); return; }
+    if ((await getSettings()).observe) { setMsg(t("prompt.observe_nothing")); finish(); return; }
     setBusy(true);
     busyRef.current = true;
     setMsg("");
@@ -95,14 +102,20 @@ export default function Prompt() {
         await applyArtwork(selected.uuid, appid, g, st, artDeps);          // карта → SteamGridDB (шаг 8)
       }
       if (keepAll) await remember(selected.uuid, "yes");
+      // 0.4.0 (решение владельца 14.12.2026, CORE_LOGIC §7): забытый накопитель — пометку снимает только окно, когда
+      // всё добавлено; снятые галочки семейный режим потом сам не добавит. Ничего не добавили — пометка остаётся.
+      if (n + linked > 0) await forgotDone(selected.uuid, games.filter((g) => !picked.has(g.rom)).map((g) => g.rom));
       setMsg(t("prompt.added_full", { n, linked, skipped }));
-      await load("none");
+      finish();
     } finally {
       setProgress(null);
       busyRef.current = false;
       setBusy(false);
     }
   };
+
+  const finish = () => { doneRef.current = true; setDone(true); };
+  const close = () => { answer(); Navigation.NavigateBack(); };
 
   const later = async () => {
     answer();
@@ -134,6 +147,16 @@ export default function Prompt() {
     </Focusable>
   );
   const explain = t(keys.explain) + (keys.art ? " " + t(keys.art) : "");
+  if (done) return (
+    <Screen kicker={t("prompt.title")} title={msg} side={side} onClose={answer} auto
+            footer={<Focusable style={{ display: "flex" }}>
+                      <div className="cart-primary" style={{ flex: 1 }}>
+                        <DialogButton {...AUTO_FOCUS} onClick={close}>{t("prompt.done")}</DialogButton>
+                      </div>
+                    </Focusable>}>
+      <span />
+    </Screen>
+  );
   return (
     <Screen kicker={t("prompt.title")} title={t(keys.question)} side={side}
             footer={footer} onClose={answer} auto note={msg || undefined}>

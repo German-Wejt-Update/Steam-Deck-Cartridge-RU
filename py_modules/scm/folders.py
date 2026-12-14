@@ -88,6 +88,7 @@ def _m3u_items(path):
 class _Budget:
     def __init__(self, clock):
         self.clock, self.start, self.entries, self.cut = clock, clock(), 0, False
+        self.errors = 0                                  # 0.3.26 (§7): ошибки чтения — сверка «не прошла», не убираем
 
     def tick(self):
         self.entries += 1
@@ -107,8 +108,10 @@ def _listdir(path, budget):
                 if e.name.startswith(".") or e.is_symlink():
                     continue
                 out.append((e.name, e.is_dir(follow_symlinks=False), e.is_file(follow_symlinks=False)))
-    except OSError:
+    except FileNotFoundError:
         pass
+    except OSError:
+        budget.errors += 1
     return sorted(out)
 
 
@@ -195,7 +198,7 @@ def pc_art(mount, name):
     if not _no_links(mount, d) or not os.path.isdir(os.path.join(mount, d)):
         return out
     for kind in PC_ART_KINDS:
-        for ext in ("png", "jpg", "jpeg", "PNG", "JPG", "JPEG"):
+        for ext in ("png", "jpg", "jpeg", "PNG", "JPG", "JPEG", "webp", "WEBP"):   # 0.4.0: и WebP (ручные обложки)
             rel = "%s/%s.%s" % (d, kind, ext)
             full = os.path.join(mount, rel)
             if mf.safe_rel(rel) and os.path.isfile(full) and not os.path.islink(full) and mf._inside(mount, full):
@@ -290,7 +293,8 @@ def scan(mount, clock=time.monotonic):
             budget.cut = True
             break
         games.append(g)
-    return {"games": games, "truncated": budget.cut, "skipped_dirs": skipped[:50], "pc_unclear": pc["unclear"]}
+    return {"games": games, "truncated": budget.cut, "skipped_dirs": skipped[:50], "pc_unclear": pc["unclear"],
+            "read_errors": budget.errors}
 
 
 def _scan_roms(mount, budget, games, skipped):

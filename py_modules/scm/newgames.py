@@ -26,13 +26,21 @@ MAX_DECLINED = 5000
 
 
 def is_own(manifest, db, uuid, deck_id) -> bool:
+    """Своя карта: картридж этой Деки (deck_id), уже известный базе. 0.4.0 (владелец 13.12.2026, замечание тестера):
+    и картридж этой Деки, которого в базе нет (карту переформатировали — номер новый, манифест вернули из резервной
+    копии, card_uuid в нём старый), — тоже своя, без лишних вопросов. Номер карты в манифесте для этого не важен."""
+    if mf.is_foreign(manifest, deck_id):
+        return False
     known = any(any(not e.get("removed") for e in g["accounts"].values())
                 for g in db["cards"].get(uuid, {}).get("games", {}).values())
-    return known and not mf.is_foreign(manifest, deck_id)
+    return known or bool(manifest)
 
 
-def candidates(backend, card, account, db=None, scan=None, cards=None):
-    """Все игры карты, которые можно предложить текущему аккаунту (уже отфильтрованные), с эмулятором/причинами."""
+def candidates(backend, card, account, db=None, scan=None, cards=None, with_removed=False):
+    """Все игры карты, которые можно предложить текущему аккаунту (уже отфильтрованные), с эмулятором/причинами.
+    0.3.26 (владелец 13.12.2026): игры, чью плитку пользователь удалил сам (removed), — отдельно: removed_count всегда,
+    в games — только при with_removed (окно «Найден картридж»: без галочки, «удалена вами»). В offers и
+    автодобавление они не попадают никогда — вернуть можно только явной галочкой в окне."""
     db = db if db is not None else db_mod.load(backend.env.db_path)
     mount, uuid = card["mount"], card["uuid"]
     m, _errors = mf.read(mount)
@@ -65,19 +73,29 @@ def candidates(backend, card, account, db=None, scan=None, cards=None):
     kw = backend._emu_kw()
     cards = cards_mod.env_cards(backend.env) if cards is None else cards
     items = backend._vdf_items(account)                         # 0.3.6: один раз, а не на каждую игру
+    if account:                                                 # 0.4.0: снятые «Забыть и добавить заново» — их нет
+        from . import gone as gone_mod
+        skip = gone_mod.ignored(db, account)
+        items = [sc for sc in items if sc.get("appid") not in skip] if skip else items
     # этап 11 (CORE_LOGIC §5): «у аккаунта уже есть ярлык на эту игру» — одно правило reconcile.game_shortcut, на
     # любом накопителе (вставленном или нет); бывший elsewhere_keys (только вставленные) в него вошёл.
     idx = reconcile.shortcut_index(db, account)
-    out = []
+    out, removed = [], []
     for rom, g in sorted(found.items()):
-        if backend.game_removed(account, uuid, rom, db, idx) or folders.game_key(rom) in declined:
+        if folders.game_key(rom) in declined:
             continue
+        gone = backend.game_removed(account, uuid, rom, db, idx)
         if backend.existing_shortcut(account, uuid, rom, db, items, cards, idx) is not None:
+            continue
+        if gone and not with_removed:
+            removed.append(rom)
             continue
         ambiguous = reconcile.game_shortcut(db, account, uuid, rom, idx)["ambiguous"]
         known = db["cards"].get(uuid, {}).get("games", {}).get(rom)
-        if known and known.get("name") and g["source"] == "folder":
-            g["name"] = known["name"]                          # имя, которое дал другой аккаунт / SRM
+        if known and known.get("name") and (g["source"] == "folder" or g.get("system") == "pc"):
+            g["name"] = known["name"]                          # имя, которое дал другой аккаунт / SRM / пользователь (ПК)
+        if g.get("system") == "pc":                            # 0.3.26 (§5): имя, данное Steam по .exe, → имя папки
+            g["name"] = db_mod.pc_default_name(rom, g.get("name"))
         others = sorted(a for a, e in (known or {}).get("accounts", {}).items()
                         if a != str(account) and not e.get("removed"))
         shortcut = emulators.shortcut_for(g, mount, rom_abs=cuefix.effective_rom(backend.env.data_dir, uuid, mount, rom),
@@ -86,12 +104,33 @@ def candidates(backend, card, account, db=None, scan=None, cards=None):
         out.append({"name": g["name"], "system": g["system"], "rom": rom, "art": g.get("art") or {},
                     "source": g["source"], "known_by_other_account": bool(others), "shortcut": shortcut,
                     "needs_emulator": shortcut is None, "emulator": why["emulator"], "missing": why["missing"],
-                    "install_only": why["install_only"], "existing_appid": None, "removed": False,
+                    "install_only": why["install_only"], "existing_appid": None, "removed": bool(gone),
                     "ambiguous": ambiguous})   # тот же путь на другом накопителе, другой размер — спросить
+        if gone:
+            removed.append(rom)
     return {"uuid": uuid, "label": card["label"], "foreign": not own, "manifest": bool(m), "games": out,
+            "removed_count": len(removed),
             "truncated": sc["truncated"],
             "needs": emulators.summary([{"name": x["emulator"] and emulators.EMULATORS[x["emulator"]]["name"] or "?",
                                          "missing": x["missing"]} for x in out])}
+
+
+def forgot_pending(settings, uuid, account) -> bool:
+    """0.4.0: накопитель забыт («Забыть накопитель»), а на этом аккаунте игры с него ещё не добавлены снова."""
+    f = settings.data.get("forgotten", {})
+    return uuid in f and str(account) not in f[uuid]
+
+
+def forgot_done(settings, uuid, account) -> bool:
+    """0.4.0 (решение владельца 14.12.2026, CORE_LOGIC §7): пометку «забыт» для аккаунта снимает ТОЛЬКО окно «Найден
+    картридж», когда оно полностью закончило и что-то добавило (api.forgot_done). Не по первой появившейся плитке:
+    пока окно открыто и добавляет, семейный режим этот накопитель не трогает (иначе — гонка «уже в библиотеке»)."""
+    f = settings.data.get("forgotten", {})
+    if uuid not in f or str(account) in f[uuid]:
+        return False
+    f[uuid].append(str(account))
+    settings.save()
+    return True
 
 
 def mode(settings, uuid, account, foreign) -> str:
@@ -129,10 +168,17 @@ def offers(backend, scan=None):
     for k in [k for k, (mid, _keys) in later_all.items() if now.get(snooze_uuid(k)) != mid]:
         del later_all[k]                                       # 0.3.19: то же для снятых галочек
     snoozed = {snooze_uuid(k) for k in backend.snoozed if k == snooze_key(snooze_uuid(k), acc)}   # 0.3.21: этого аккаунта
+    quiet = getattr(backend, "quiet", {})                      # 0.4.0 «Забыть накопитель» вставленного: до следующей вставки
+    for u in [u for u, mid in quiet.items() if now.get(u) != mid]:
+        del quiet[u]
+    cards = [c for c in cards if c["uuid"] not in quiet]       # ни окна, ни автодобавления, ни «Новые игры»
     db = db_mod.load(backend.env.db_path)
     out = []
+    backend.last_removed = {}                                  # 0.3.26: «Удалённые вами: N → вернуть» в панели
     for c in cards:
         r = candidates(backend, c, acc, db, scan, cards)
+        if r["removed_count"]:
+            backend.last_removed[c["uuid"]] = r["removed_count"]
         if not r["games"]:
             continue
         # 0.3.3: игры, которые ждали эмулятор («нет эмулятора»), когда он появился, — только с подтверждения:
@@ -151,6 +197,10 @@ def offers(backend, scan=None):
         addable = [g for g in sure if g["shortcut"] and folders.game_key(g["rom"]) not in was_waiting]
         ready = [g for g in sure if g["shortcut"] and folders.game_key(g["rom"]) in was_waiting]
         md = mode(backend.settings, c["uuid"], acc, r["foreign"])
+        # 0.4.0 (тестер 0.4.0, п. 7): забытый накопитель — при следующей вставке окно «Найден картридж», и в семейном
+        # режиме (автодобавление по тому же набору игр фронтенд в этом сеансе уже делал и повторно не запускал)
+        if forgot_pending(backend.settings, c["uuid"], acc) and md == "auto":
+            md = "ask"
         if md == "ask" and c["uuid"] in snoozed:              # только эта же вставка и этот аккаунт (см. выше)
             md = "snoozed"
         asked = emupick.asked(backend.settings, c["uuid"], acc)

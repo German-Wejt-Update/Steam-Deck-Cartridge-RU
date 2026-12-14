@@ -87,6 +87,80 @@ def set_appid(db: dict, uuid: str, rel: str, account: str, appid: int, name: str
         g["name"] = name
 
 
+# 0.3.26 (владелец 13.12.2026, CORE_LOGIC §5): имя ПК-игры. По умолчанию — имя папки Proton/PC/Games/<папка>/.
+# Имя, совпадающее с именем её .exe (с «.exe» или без, без учёта регистра), дал Steam — его заменяет имя папки.
+# Имя, которое пользователь сам дал плитке в Steam (не папка и не .exe), главнее: сверка читает его (только чтение)
+# у плитки ТЕКУЩЕГО аккаунта и пишет в базу — оттуда оно идёт в окно, «Менеджер» и картридж. В Steam не пишем.
+PC_GAMES = "Proton/PC/Games"
+MAX_NAME = 200
+
+
+def pc_folder(rel):
+    parts = (rel or "").split("/")
+    return parts[3] if (rel or "").startswith(PC_GAMES + "/") and len(parts) >= 5 and parts[3] else None
+
+
+def steam_exe_name(name, rel) -> bool:
+    """Имя дал Steam по файлу: совпадает с именем .exe (с расширением или без), без учёта регистра и пробелов по краям."""
+    n = (name or "").strip().lower()
+    exe = os.path.basename(rel or "").lower()
+    return bool(n) and n in (exe, os.path.splitext(exe)[0])
+
+
+def pc_default_name(rel, name):
+    """Имя ПК-игры для показа: пусто или имя .exe → имя папки; иначе как есть. Не ПК-путь → как есть."""
+    f = pc_folder(rel)
+    if f is None:
+        return name or ""
+    return f[:MAX_NAME] if not (name or "").strip() or steam_exe_name(name, rel) else name
+
+
+def pc_tile_name(db: dict, uuid: str, rel: str, tile_name, user_tile: bool) -> bool:
+    """Сверка: обновить имя ПК-игры в базе. user_tile — плитка текущего аккаунта (её имя может быть ручным).
+    → True, если имя в базе изменилось."""
+    if pc_folder(rel) is None:
+        return False
+    g = db["cards"].get(uuid, {}).get("games", {}).get(rel)
+    if g is None:
+        return False
+    t = (tile_name or "").strip()[:MAX_NAME]
+    new = t if user_tile and t and not steam_exe_name(t, rel) else pc_default_name(rel, g.get("name"))
+    if new and g.get("name") != new:
+        g["name"] = new
+        return True
+    return False
+
+
+# 0.4.0 «Обложки» (CORE_LOGIC §7 «Ручная обложка»): art_src {аккаунт: {appid: {вид: источник}}} — кто поставил обложку
+# плитке (user — вкладка «Обложки»; sgdb / card / family — сам плагин). art_user {uuid: {rel: [вид]}} — ручные
+# обложки на накопителе: другим аккаунтам этого Дека они ставятся при входе и заменяют пустой вид или обложку из
+# SteamGridDB (art_src = sgdb). Ручные обложки, поставленные на другом аккаунте, не трогаются никогда.
+def art_src(db, account, appid):
+    return dict(db.get("art_src", {}).get(str(account), {}).get(str(int(appid)), {}))
+
+
+def set_art_src(db, account, appid, kind, src):
+    m = db.setdefault("art_src", {}).setdefault(str(account), {}).setdefault(str(int(appid)), {})
+    if src:
+        m[kind] = src
+    else:
+        m.pop(kind, None)
+
+
+def art_user(db, uuid, rel):
+    return set(db.get("art_user", {}).get(uuid, {}).get(rel, []))
+
+
+def set_art_user(db, uuid, rel, kind, on):
+    m = db.setdefault("art_user", {}).setdefault(uuid, {})
+    cur = set(m.get(rel, []))
+    cur = cur | {kind} if on else cur - {kind}
+    if cur:
+        m[rel] = sorted(cur)
+    else:
+        m.pop(rel, None)
+
+
 def live_appids(a) -> list:
     """Все живые ярлыки аккаунта на этот ROM: основной + лишние копии (dups, из shortcuts.vdf). Удалённый → []."""
     if not isinstance(a, dict) or a.get("removed") or "appid" not in a:
